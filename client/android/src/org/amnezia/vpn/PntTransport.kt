@@ -33,6 +33,7 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import kotlin.concurrent.thread
+import org.amnezia.vpn.util.net.InetNetwork
 
 private const val TCP_KEEPIDLE = 4
 private const val TCP_KEEPINTVL = 5
@@ -198,7 +199,7 @@ object PntTransport {
         override fun checkHealth() = frames.checkHealth()
     }
 
-    fun open(profile: JSONObject, action: String, server: String?, protect: ((Socket) -> Boolean)? = null, exclude: String? = null, timeoutMillis: Int = 50000, epoch: String? = null): Pair<Channel, JSONObject> {
+    fun open(profile: JSONObject, action: String, server: String?, protect: ((Socket) -> Boolean)? = null, exclude: String? = null, timeoutMillis: Int = 50000, epoch: String? = null, supportsSplit: Boolean = false): Pair<Channel, JSONObject> {
         val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMillis.toLong())
         val store = identity(profile)
         val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, CharArray(0)) }
@@ -245,6 +246,7 @@ object PntTransport {
                     if (server != null) put("target", server)
                     if (epoch != null) put("deviceEpoch", epoch)
                     if (action == "udp") put("command", "vpn-keepalive-v1")
+                    if (supportsSplit) put("splitPolicyVersion", 1)
                 })
                 val challenge = channel.reply("vpn-device-challenge")
                 channel.message(JSONObject().put("type", "vpn-device-proof")
@@ -266,8 +268,8 @@ object PntTransport {
         throw IllegalStateException("PNT bootstrap nodes unavailable: ${last?.message}")
     }
 
-    fun request(profile: JSONObject, action: String, server: String?, protect: ((Socket) -> Boolean)? = null, epoch: String? = null): JSONObject {
-        val (channel, reply) = open(profile, action, server, protect, epoch = epoch)
+    fun request(profile: JSONObject, action: String, server: String?, protect: ((Socket) -> Boolean)? = null, epoch: String? = null, supportsSplit: Boolean = false): JSONObject {
+        val (channel, reply) = open(profile, action, server, protect, epoch = epoch, supportsSplit = supportsSplit)
         channel.use { return reply }
     }
 
@@ -289,7 +291,7 @@ object PntTransport {
             "notifications" -> JSONObject(request(profile, "notifications", input.optString("cursor").ifEmpty { null }).getString("vpnPayload"))
             "connect" -> {
                 val server = input.getString("server")
-                val response = request(profile, "ensure", server)
+                val response = request(profile, "ensure", server, supportsSplit = input.optInt("splitPolicyVersion") == 1)
                 val reply = JSONObject(response.getString("vpnPayload")).put("deviceEpoch", response.getString("deviceEpoch"))
                 reply.put("ok", true).put("server", server).put("entrypoints", JSONArray().apply {
                     val nodes = entrypoints(profile)
@@ -304,18 +306,24 @@ object PntTransport {
     }
 }
 
-class PntVpnSession(private val service: android.net.VpnService, private val metadata: JSONObject, private val onFailure: (String) -> Unit) : Closeable {
+class PntVpnSession(
+    private val service: android.net.VpnService,
+    private val metadata: JSONObject,
+    private val onRoutesChanged: (PntVpnSession, JSONArray) -> Unit,
+    private val onFailure: (String) -> Unit
+) : Closeable {
     val mode: String get() = if (relay.enabled) "relay" else "direct"
     private val running = AtomicBoolean(true)
     private val profile = metadata.getJSONObject("profile")
     private val server = metadata.getString("server")
     private val deviceEpoch = metadata.getString("deviceEpoch")
+    private val supportsSplit = metadata.optInt("splitPolicyVersion") == 1
     private val local = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
     private var direct: DatagramSocket? = null
     private val relay = PntRelay({ avoid ->
         val nodes = PntTransport.entrypoints(profile)
         if ((0 until nodes.length()).none { !nodes.getJSONObject(it).optBoolean("removed") && nodes.getJSONObject(it).optString("id") != avoid }) null
-        else PntTransport.open(profile, "udp", server, { service.protect(it) }, avoid, 8000, deviceEpoch).first
+        else PntTransport.open(profile, "udp", server, { service.protect(it) }, avoid, 8000, deviceEpoch, supportsSplit).first
     }, { packet ->
         lastTraffic = android.os.SystemClock.elapsedRealtime()
         consumer?.let { local.send(DatagramPacket(packet, packet.size, it)) }
@@ -323,13 +331,19 @@ class PntVpnSession(private val service: android.net.VpnService, private val met
     @Volatile private var consumer: InetSocketAddress? = null
     @Volatile private var lastPacket: ByteArray? = null
     @Volatile private var lastTraffic = 0L
+    @Volatile private var appliedSplitRoutes = emptySet<InetNetwork>()
     private val workers = mutableListOf<Thread>()
 
     fun start(config: JSONObject) {
         android.util.Log.i("PntTransport", "Preparing protected VPN transport")
         PntTransport.validate(profile)
         val protect: (Socket) -> Boolean = { service.protect(it) }
-        val remote = JSONObject(PntTransport.request(profile, "ensure", server, protect, deviceEpoch).getString("vpnPayload"))
+        val remote = JSONObject(PntTransport.request(profile, "ensure", server, protect, deviceEpoch, supportsSplit).getString("vpnPayload"))
+        fun activePolicyId(policy: JSONObject?): String? =
+            policy?.takeUnless { it.isNull("mode") }?.getString("changeId")
+        require(activePolicyId(metadata.optJSONObject("splitPolicy")) == activePolicyId(remote.optJSONObject("splitPolicy"))) {
+            "VPN split policy changed. Reconnect to the selected server."
+        }
         val baseline = JSONObject(PntTransport.request(profile, "stats", server, protect, deviceEpoch).getString("vpnPayload")).getLong("handshake")
         val outgoing = DatagramSocket()
         direct = outgoing
@@ -383,6 +397,41 @@ class PntVpnSession(private val service: android.net.VpnService, private val met
                 Thread.sleep(15000)
             }
         }
+        val policy = metadata.optJSONObject("splitPolicy")
+        if (policy != null && !policy.isNull("mode")) {
+            val targets = policy.getJSONArray("targets")
+            val names = mutableListOf<String>()
+            val networks = mutableSetOf<InetNetwork>()
+            val ipv4 = Regex("""(?:\d{1,3}\.){3}\d{1,3}""")
+            for (index in 0 until targets.length()) {
+                val target = targets.getString(index)
+                if (':' in target || '/' in target || ipv4.matches(target)) networks += InetNetwork.parse(target)
+                else names += target
+            }
+            if (names.isNotEmpty()) launch {
+                routesApplied(metadata.getJSONArray("splitRoutes"))
+                while (running.get()) {
+                    Thread.sleep(60_000)
+                    val routes = networks.toMutableSet()
+                    for (name in names) {
+                        try {
+                            val resolved = InetAddress.getAllByName("$name.")
+                            check(resolved.isNotEmpty())
+                            routes += resolved.map { InetNetwork(it, it.address.size * 8) }
+                        } catch (error: Exception) {
+                            throw IllegalStateException("Не удалось разрешить обязательный домен $name.", error)
+                        }
+                    }
+                    if (running.get() && routes != appliedSplitRoutes) {
+                        onRoutesChanged(this, JSONArray(routes.map { it.toString() }.sorted()))
+                    }
+                }
+            }
+        }
+    }
+
+    fun routesApplied(routes: JSONArray) {
+        appliedSplitRoutes = (0 until routes.length()).map { InetNetwork.parse(routes.getString(it)) }.toSet()
     }
 
     private fun launch(block: () -> Unit) {

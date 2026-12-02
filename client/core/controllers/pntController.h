@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVariantList>
+#include <functional>
 
 #include "connectionController.h"
 #include "core/repositories/secureServersRepository.h"
@@ -34,6 +35,8 @@ class PntController : public QObject
     Q_PROPERTY(QVariantList notifications READ notifications NOTIFY notificationsChanged)
     Q_PROPERTY(int unreadNotifications READ unreadNotifications NOTIFY notificationsChanged)
     Q_PROPERTY(QString notificationsStatus READ notificationsStatus NOTIFY notificationsChanged)
+    Q_PROPERTY(QString splitPolicyMode READ splitPolicyMode NOTIFY changed)
+    Q_PROPERTY(QStringList splitPolicyTargets READ splitPolicyTargets NOTIFY changed)
 
 public:
     PntController(SecureQSettings *settings, SecureServersRepository *servers, SecureAppSettingsRepository *appSettings,
@@ -62,6 +65,8 @@ public:
     QVariantList notifications() const { return m_notifications; }
     int unreadNotifications() const;
     QString notificationsStatus() const { return m_notificationsStatus; }
+    QString splitPolicyMode() const;
+    QStringList splitPolicyTargets() const;
     Q_INVOKABLE void setNotificationsOpen(bool open);
     Q_INVOKABLE void importProfile(const QUrl &file);
     Q_INVOKABLE void loadServers();
@@ -78,6 +83,10 @@ private:
     void start(const QString &action, const QString &server = { });
     void readOutput();
     void acceptResult(const QJsonObject &result);
+    void startSession(const QJsonObject &result, const QJsonObject &policy, const QStringList &routes);
+    void resolveSplitPolicy(const QJsonObject &policy, std::function<void(QStringList, QString)> complete);
+    void refreshSplitPolicy();
+    void clearSplitPolicy();
     void stopAgent();
     void fail(const QString &message);
     void refreshStatistics();
@@ -107,6 +116,10 @@ private:
     QString m_sessionServer;
     bool m_busy = false;
     bool m_sessionStarted = false;
+    QJsonObject m_splitPolicy;
+    QStringList m_splitRoutes;
+    bool m_splitLookupPending = false;
+    bool m_splitReconnect = false;
     quint64 m_generation = 0;
     QString m_currentServer;
     QString m_connectionMode;

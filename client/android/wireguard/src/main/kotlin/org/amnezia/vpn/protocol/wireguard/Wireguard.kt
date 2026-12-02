@@ -254,4 +254,10 @@ open class Wireguard : Protocol() {
         val config = this.config ?: throw VpnException("Reconnect config is empty")
         start(config, vpnBuilder, protect, true)
     }
+
+    fun replaceRoutes(config: JSONObject, vpnBuilder: Builder, protect: (Int) -> Boolean) {
+        val updated = parseConfig(config)
+        start(updated, vpnBuilder, protect, true)
+        this.config = updated
+    }
 }

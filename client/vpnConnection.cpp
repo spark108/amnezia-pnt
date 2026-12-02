@@ -409,6 +409,29 @@ void VpnConnection::appendSplitTunnelingConfig()
         return;
     }
 
+    const auto pnt = m_vpnConfiguration.value("pnt").toObject();
+    const auto forcedMode = pnt.value("splitPolicy").toObject().value("mode").toString();
+    if (forcedMode == QStringLiteral("only-listed") || forcedMode == QStringLiteral("all-except")) {
+        auto routes = pnt.value("splitRoutes").toArray();
+        const auto mode = forcedMode == QStringLiteral("only-listed") ? amnezia::RouteMode::VpnOnlyForwardSites
+                                                                      : amnezia::RouteMode::VpnAllExceptSites;
+        if (mode == amnezia::RouteMode::VpnOnlyForwardSites) {
+            for (const auto &key : { configKey::dns1, configKey::dns2 }) {
+                const auto dns = QHostAddress::parseSubnet(m_vpnConfiguration.value(key).toString());
+                if (!dns.first.isNull()) {
+                    const auto route = dns.first.toString() + '/' + QString::number(dns.second);
+                    if (!routes.contains(route))
+                        routes.append(route);
+                }
+            }
+        }
+        m_vpnConfiguration.insert(configKey::splitTunnelType, mode);
+        m_vpnConfiguration.insert(configKey::splitTunnelSites, routes);
+        m_vpnConfiguration.insert(configKey::appSplitTunnelType, amnezia::AppsRouteMode::VpnAllApps);
+        m_vpnConfiguration.insert(configKey::splitTunnelApps, QJsonArray());
+        return;
+    }
+
     bool allowSiteBasedSplitTunneling = true;
 
     // this block is for old native configs and for old self-hosted configs

@@ -23,9 +23,12 @@ PageType {
     property var isServerFromTelegramApi: ServersUiController.isServerFromApi(ServersUiController.defaultServerId)
     
     property bool pageEnabled
+    property bool editingFutureConnection: false
 
     Component.onCompleted: {
-        if (ConnectionController.isConnected) {
+        if (root.editingFutureConnection) {
+            root.pageEnabled = true
+        } else if (ConnectionController.isConnected) {
             PageController.showNotificationMessage(qsTr("Cannot change split tunneling settings during active connection"))
             root.pageEnabled = false
         } else if (ServersUiController.isDefaultServerDefaultContainerHasSplitTunneling) {

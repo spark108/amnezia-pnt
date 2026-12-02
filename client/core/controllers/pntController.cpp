@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFutureWatcher>
 #include <QHostAddress>
+#include <QHostInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocale>
@@ -21,6 +22,7 @@
     #include <qt_windows.h>
 #endif
 #include <algorithm>
+#include <memory>
 #ifdef Q_OS_ANDROID
     #include <QJniObject>
 #endif
@@ -70,6 +72,10 @@ PntController::PntController(SecureQSettings *settings, SecureServersRepository 
             refreshStatistics();
         if (m_statsTick % 30 == 0)
             refreshExternalAddress();
+#ifndef Q_OS_ANDROID
+        if (m_statsTick % 60 == 0)
+            refreshSplitPolicy();
+#endif
         if (m_statsTick % 5 == 0)
             refreshPing();
         emit changed();
@@ -84,6 +90,12 @@ PntController::PntController(SecureQSettings *settings, SecureServersRepository 
         if (m_action == "connect" && m_sessionStarted) {
             m_connection->closeConnection();
             m_sessionStarted = false;
+            clearSplitPolicy();
+            if (code != 0)
+                m_status = tr("Соединение транспорта PNT прервано.");
+        } else if (m_action == "connect" && m_busy && !m_splitReconnect) {
+            ++m_generation;
+            clearSplitPolicy();
             if (code != 0)
                 m_status = tr("Соединение транспорта PNT прервано.");
         }
@@ -91,6 +103,14 @@ PntController::PntController(SecureQSettings *settings, SecureServersRepository 
         emit changed();
     });
     connect(m_connection, &ConnectionController::connectionStateChanged, this, [this](Vpn::ConnectionState state) {
+        if (m_splitReconnect && (state == Vpn::Disconnected || state == Vpn::Error)) {
+            m_splitReconnect = false;
+            const auto generation = m_generation;
+            QTimer::singleShot(0, this, [this, generation]() {
+                if (generation == m_generation)
+                    start("connect", m_currentServer);
+            });
+        }
         if (state == Vpn::Connected) {
             m_sampleTime.start();
             m_statsTimer.start();
@@ -103,6 +123,13 @@ PntController::PntController(SecureQSettings *settings, SecureServersRepository 
         }
 #ifdef Q_OS_ANDROID
         if (hasProfile() && state == Vpn::Connected) {
+            if (m_sessionServer.isEmpty()) {
+                const auto server = m_servers->defaultServerId();
+                if (const auto config = m_servers->serverJsonById(server); config && config->contains("pnt")) {
+                    m_sessionServer = server;
+                    m_splitPolicy = config->value("pnt").toObject().value("splitPolicy").toObject();
+                }
+            }
             m_sessionStarted = true;
             m_status = tr("Подключено");
             emit changed();
@@ -110,6 +137,7 @@ PntController::PntController(SecureQSettings *settings, SecureServersRepository 
 #endif
         if (m_sessionStarted && (state == Vpn::Disconnected || state == Vpn::Error)) {
             m_sessionStarted = false;
+            clearSplitPolicy();
             stopAgent();
             m_status = state == Vpn::Error ? tr("Ошибка VPN-соединения.") : tr("Отключено");
             emit changed();
@@ -267,6 +295,130 @@ bool PntController::busy() const
 QString PntController::status() const
 {
     return m_status;
+}
+QString PntController::splitPolicyMode() const
+{
+    return m_splitPolicy.value("mode").toString();
+}
+
+QStringList PntController::splitPolicyTargets() const
+{
+    QStringList result;
+    for (const auto &target : m_splitPolicy.value("targets").toArray())
+        result.append(target.toString());
+    return result;
+}
+
+void PntController::clearSplitPolicy()
+{
+    m_splitPolicy = { };
+    m_splitRoutes.clear();
+    m_splitLookupPending = false;
+    m_splitReconnect = false;
+}
+
+void PntController::resolveSplitPolicy(const QJsonObject &policy, std::function<void(QStringList, QString)> complete)
+{
+    const auto mode = policy.value("mode");
+    if (mode.isUndefined() || mode.isNull()) {
+        complete({ }, { });
+        return;
+    }
+    const auto targets = policy.value("targets").toArray();
+    if ((mode != QStringLiteral("all-except") && mode != QStringLiteral("only-listed"))
+        || policy.value("changeId").toString().isEmpty() || targets.isEmpty() || targets.size() > 256) {
+        complete({ }, tr("VPN-сервер вернул неподдерживаемые правила раздельного туннелирования."));
+        return;
+    }
+
+    struct Lookup
+    {
+        QSet<QString> routes;
+        QHash<int, QString> requests;
+        std::function<void(QStringList, QString)> complete;
+    };
+    auto lookup = std::make_shared<Lookup>();
+    lookup->complete = std::move(complete);
+    const auto finish = [lookup](const QString &error) {
+        if (!lookup->complete)
+            return;
+        for (auto id : lookup->requests.keys())
+            QHostInfo::abortHostLookup(id);
+        auto callback = std::move(lookup->complete);
+        auto routes = lookup->routes.values();
+        routes.sort();
+        callback(routes, error);
+    };
+    const QRegularExpression domainPattern(
+            QStringLiteral(R"(^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$)"));
+    for (const auto &entry : targets) {
+        const auto target = entry.toString();
+        const auto subnet = QHostAddress::parseSubnet(target);
+        if (!subnet.first.isNull()) {
+            lookup->routes.insert(subnet.first.toString() + '/' + QString::number(subnet.second));
+        } else if (target.size() <= 253 && domainPattern.match(target).hasMatch()) {
+            int id = QHostInfo::lookupHost(target + '.', this, [this, lookup, finish, target](const QHostInfo &host) {
+                if (!lookup->complete)
+                    return;
+                lookup->requests.remove(host.lookupId());
+                bool resolved = false;
+                for (const auto &address : host.addresses()) {
+                    if (address.protocol() != QAbstractSocket::IPv4Protocol
+                        && address.protocol() != QAbstractSocket::IPv6Protocol)
+                        continue;
+                    lookup->routes.insert(address.toString()
+                                          + (address.protocol() == QAbstractSocket::IPv4Protocol ? "/32" : "/128"));
+                    resolved = true;
+                }
+                if (host.error() != QHostInfo::NoError || !resolved)
+                    finish(tr("Не удалось разрешить обязательный домен %1.").arg(target));
+                else if (lookup->requests.isEmpty())
+                    finish({ });
+            });
+            lookup->requests.insert(id, target);
+        } else {
+            finish(tr("VPN-сервер вернул некорректный адрес в правилах раздельного туннелирования."));
+            return;
+        }
+    }
+    if (lookup->requests.isEmpty())
+        finish({ });
+    else
+        QTimer::singleShot(12000, this, [this, lookup, finish]() {
+            if (!lookup->requests.isEmpty())
+                finish(tr("Истекло время разрешения обязательных доменов."));
+        });
+}
+
+void PntController::refreshSplitPolicy()
+{
+    if (m_splitLookupPending || !m_sessionStarted || !m_connection->isConnected() || splitPolicyMode().isEmpty())
+        return;
+    const auto targets = splitPolicyTargets();
+    if (std::all_of(targets.cbegin(), targets.cend(),
+                    [](const QString &target) { return !QHostAddress::parseSubnet(target).first.isNull(); }))
+        return;
+    m_splitLookupPending = true;
+    const auto generation = m_generation;
+    resolveSplitPolicy(m_splitPolicy, [this, generation](const QStringList &routes, const QString &error) {
+        if (generation != m_generation)
+            return;
+        m_splitLookupPending = false;
+        if (!m_sessionStarted || !m_connection->isConnected())
+            return;
+        if (!error.isEmpty()) {
+            fail(error);
+            return;
+        }
+        if (routes == m_splitRoutes)
+            return;
+        m_splitReconnect = true;
+        m_sessionStarted = false;
+        m_busy = true;
+        m_status = tr("Обновление маршрутов VPN…");
+        m_connection->closeConnection();
+        emit changed();
+    });
 }
 QString PntController::selectedServer() const
 {
@@ -479,6 +631,7 @@ void PntController::connectServer(const QString &id)
 void PntController::disconnectVpn()
 {
     m_sessionStarted = false;
+    clearSplitPolicy();
     m_connection->closeConnection();
     stopAgent();
     m_busy = false;
@@ -518,6 +671,10 @@ void PntController::start(const QString &action, const QString &server)
     m_output.clear();
     m_busy = true;
     QJsonObject request { { "action", action }, { "profile", action == "import" ? m_pendingProfile : m_profile } };
+    if (action == "connect") {
+        clearSplitPolicy();
+        request["splitPolicyVersion"] = 1;
+    }
     if (!server.isEmpty())
         request["server"] = server;
 #ifdef Q_OS_ANDROID
@@ -634,38 +791,67 @@ void PntController::acceptResult(const QJsonObject &result)
         emit serversReady();
         refreshCatalogPings();
     } else if (m_action == "connect" && result.contains("config")) {
-        m_serverHost = result.value("host").toString();
-        m_settings->setValue("Pnt/serverHost", m_serverHost);
-        const auto match =
-                QRegularExpression("(?m)^Address\\s*=\\s*([^\\r\\n]+)").match(result.value("config").toString());
-        m_vpnAddress = match.hasMatch() ? match.captured(1).trimmed() : QString();
-        m_settings->setValue("Pnt/vpnAddress", m_vpnAddress);
-        auto imported = m_importer->extractConfigFromData(result.value("config").toString(), "pnt.conf");
-        if (imported.config.isEmpty() || imported.errorCode != amnezia::ErrorCode::NoError) {
-            fail(tr("VPN-сервер вернул неподдерживаемую конфигурацию."));
+        if (!result.value("splitPolicy").isUndefined() && !result.value("splitPolicy").isNull()
+            && !result.value("splitPolicy").isObject()) {
+            fail(tr("VPN-сервер вернул неподдерживаемые правила раздельного туннелирования."));
             return;
         }
-        if (!m_sessionServer.isEmpty())
-            m_servers->removeServer(m_sessionServer);
-        auto bypass = result.value("entrypoints").toArray();
-        bypass.append(result.value("host"));
-        QJsonObject metadata { { "server", result.value("server") }, { "controlAddresses", bypass } };
+        const auto policy = result.value("splitPolicy").toObject();
+        const auto generation = m_generation;
+        resolveSplitPolicy(policy, [this, generation, result, policy](const QStringList &routes, const QString &error) {
+            if (generation != m_generation)
+                return;
+            if (!error.isEmpty()) {
+                fail(error);
+                return;
+            }
+            startSession(result, policy, routes);
+        });
+        return;
+    }
+    m_busy = false;
+    emit changed();
+}
+
+void PntController::startSession(const QJsonObject &result, const QJsonObject &policy, const QStringList &routes)
+{
+    m_serverHost = result.value("host").toString();
+    m_settings->setValue("Pnt/serverHost", m_serverHost);
+    const auto match = QRegularExpression("(?m)^Address\\s*=\\s*([^\\r\\n]+)").match(result.value("config").toString());
+    m_vpnAddress = match.hasMatch() ? match.captured(1).trimmed() : QString();
+    m_settings->setValue("Pnt/vpnAddress", m_vpnAddress);
+    auto imported = m_importer->extractConfigFromData(result.value("config").toString(), "pnt.conf");
+    if (imported.config.isEmpty() || imported.errorCode != amnezia::ErrorCode::NoError) {
+        fail(tr("VPN-сервер вернул неподдерживаемую конфигурацию."));
+        return;
+    }
+    if (!m_sessionServer.isEmpty())
+        m_servers->removeServer(m_sessionServer);
+    auto bypass = result.value("entrypoints").toArray();
+    bypass.append(result.value("host"));
+    QJsonObject metadata { { "server", result.value("server") }, { "controlAddresses", bypass } };
+    if (!policy.value("mode").toString().isEmpty()) {
+        metadata["splitPolicy"] = policy;
+        metadata["splitRoutes"] = QJsonArray::fromStringList(routes);
+    }
 #ifdef Q_OS_ANDROID
         metadata["profile"] = m_profile;
         metadata["deviceEpoch"] = result.value("deviceEpoch");
+        metadata["splitPolicyVersion"] = 1;
         m_settings->setValue("Pnt/deviceEpoch", result.value("deviceEpoch").toString());
 #endif
         imported.config["pnt"] = metadata;
         m_sessionServer = m_servers->addServer({ }, imported.config, serverConfigUtils::Native);
         m_servers->setDefaultServer(m_sessionServer);
         m_sessionStarted = true;
+        m_splitPolicy = policy;
+        m_splitRoutes = routes;
         const auto error = m_connection->openConnection(m_sessionServer);
         if (error != amnezia::ErrorCode::NoError) {
             fail(tr("Не удалось запустить VPN. Проверьте установку службы PNT VPN."));
             return;
         }
         m_status = tr("Проверка прямого VPN-соединения…");
-    }
     m_busy = false;
     emit changed();
 }
@@ -689,6 +875,7 @@ void PntController::fail(const QString &message)
 {
     m_status = message;
     m_busy = false;
+    clearSplitPolicy();
     if (m_sessionStarted) {
         m_sessionStarted = false;
         m_connection->closeConnection();

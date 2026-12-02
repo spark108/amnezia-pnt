@@ -21,9 +21,10 @@
 #include <QStringList>
 #include <QTimer>
 
+#include "daemon/daemonerrors.h"
+#include "ipaddress.h"
 #include "leakdetector.h"
 #include "logger.h"
-#include "daemon/daemonerrors.h"
 
 #include "core/utils/protocolEnum.h"
 #include "core/protocols/protocolUtils.h"
@@ -127,6 +128,7 @@ void LocalSocketController::activate(const QJsonObject &rawConfig) {
 
   int splitTunnelType = rawConfig.value("splitTunnelType").toInt();
   QJsonArray splitTunnelSites = rawConfig.value("splitTunnelSites").toArray();
+  const auto forcedPolicy = rawConfig.value("pnt").toObject().value("splitPolicy").toObject();
 
   int appSplitTunnelType = rawConfig.value(amnezia::configKey::appSplitTunnelType).toInt();
   QJsonArray splitTunnelApps = rawConfig.value(amnezia::configKey::splitTunnelApps).toArray();
@@ -178,27 +180,37 @@ void LocalSocketController::activate(const QJsonObject &rawConfig) {
   QJsonArray plainAllowedIP = wgConfig.value(amnezia::configKey::allowedIps).toArray();
   QJsonArray defaultAllowedIP = { "0.0.0.0/0", "::/0" };
 
-  if (plainAllowedIP != defaultAllowedIP && !plainAllowedIP.isEmpty()) {
-    // Use AllowedIP list from WG config because of higher priority
-    for (auto v : plainAllowedIP) {
-      QString ipRange = v.toString();
-      if (ipRange.split('/').size() > 1){
-          QJsonObject range;
-          range.insert("address", ipRange.split('/')[0]);
-          range.insert("range", atoi(ipRange.split('/')[1].toLocal8Bit()));
-          range.insert("isIpv6", false);
-          jsAllowedIPAddesses.append(range);
-      } else {
-          QJsonObject range;
-          range.insert("address",ipRange);
-          range.insert("range", 32);
-          range.insert("isIpv6", false);
-          jsAllowedIPAddesses.append(range);
+  if (forcedPolicy.value("mode").toString() == QStringLiteral("all-except")) {
+      QList<IPAddress> exclusions;
+      for (const auto &site : splitTunnelSites)
+          exclusions.append(IPAddress(site.toString()));
+      const auto routes = IPAddress::excludeAddresses({ IPAddress("0.0.0.0/0"), IPAddress("::/0") }, exclusions);
+      for (const auto &route : routes) {
+          jsAllowedIPAddesses.append(QJsonObject { { "address", route.address().toString() },
+                                                   { "range", route.prefixLength() },
+                                                   { "isIpv6", route.type() == QAbstractSocket::IPv6Protocol } });
       }
-    }
+  } else if (plainAllowedIP != defaultAllowedIP && !plainAllowedIP.isEmpty()) {
+      // Use AllowedIP list from WG config because of higher priority
+      for (auto v : plainAllowedIP) {
+          QString ipRange = v.toString();
+          if (ipRange.split('/').size() > 1) {
+              QJsonObject range;
+              range.insert("address", ipRange.split('/')[0]);
+              range.insert("range", atoi(ipRange.split('/')[1].toLocal8Bit()));
+              range.insert("isIpv6", false);
+              jsAllowedIPAddesses.append(range);
+          } else {
+              QJsonObject range;
+              range.insert("address", ipRange);
+              range.insert("range", 32);
+              range.insert("isIpv6", false);
+              jsAllowedIPAddesses.append(range);
+          }
+      }
   } else {
 
-    // Use APP split tunnel
+      // Use APP split tunnel
       if (splitTunnelType == 0 || splitTunnelType == 2) {
           QJsonObject range_ipv4;
           range_ipv4.insert("address", "0.0.0.0");
@@ -215,19 +227,12 @@ void LocalSocketController::activate(const QJsonObject &rawConfig) {
 
       if (splitTunnelType == 1) {
           for (auto v : splitTunnelSites) {
-              QString ipRange = v.toString();
-              if (ipRange.split('/').size() > 1){
-                  QJsonObject range;
-                  range.insert("address", ipRange.split('/')[0]);
-                  range.insert("range", atoi(ipRange.split('/')[1].toLocal8Bit()));
-                  range.insert("isIpv6", false);
-                  jsAllowedIPAddesses.append(range);
-              } else {
-                  QJsonObject range;
-                  range.insert("address",ipRange);
-                  range.insert("range", 32);
-                  range.insert("isIpv6", false);
-                  jsAllowedIPAddesses.append(range);
+              const auto subnet = QHostAddress::parseSubnet(v.toString());
+              if (!subnet.first.isNull()) {
+                  jsAllowedIPAddesses.append(
+                          QJsonObject { { "address", subnet.first.toString() },
+                                        { "range", subnet.second },
+                                        { "isIpv6", subnet.first.protocol() == QAbstractSocket::IPv6Protocol } });
               }
           }
       }

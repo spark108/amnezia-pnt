@@ -21,9 +21,10 @@ PageType {
     id: root
 
     property bool pageEnabled
+    property bool editingFutureConnection: false
 
     Component.onCompleted: {
-        if (ConnectionController.isConnected) {
+        if (ConnectionController.isConnected && !root.editingFutureConnection) {
             PageController.showNotificationMessage(qsTr("Cannot change split tunneling settings during active connection"))
             root.pageEnabled = false
         } else {

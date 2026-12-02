@@ -52,12 +52,14 @@ import org.amnezia.vpn.protocol.ProtocolState.UNKNOWN
 import org.amnezia.vpn.protocol.VpnException
 import org.amnezia.vpn.protocol.VpnStartException
 import org.amnezia.vpn.protocol.putStatus
+import org.amnezia.vpn.protocol.wireguard.Wireguard
 import org.amnezia.vpn.util.LoadLibraryException
 import org.amnezia.vpn.util.Log
 import org.amnezia.vpn.util.Prefs
 import org.amnezia.vpn.util.net.NetworkState
 import org.amnezia.vpn.util.net.TrafficStats
 import org.json.JSONException
+import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "AmneziaVpnService"
@@ -533,7 +535,36 @@ open class AmneziaVpnService : VpnService() {
                 try {
                     config.optJSONObject("pnt")?.let { metadata ->
                         pntSession?.close()
-                        val session = PntVpnSession(this@AmneziaVpnService, metadata) { message ->
+                        val session = PntVpnSession(this@AmneziaVpnService, metadata, { source, routes ->
+                            mainScope.launch {
+                                if (pntSession !== source || !isConnected || protocol !is Wireguard) return@launch
+                                protocolState.value = RECONNECTING
+                                connectionJob = connectionScope.launch {
+                                    try {
+                                        val updated = JSONObject(config.toString())
+                                        updated.getJSONObject("pnt").put("splitRoutes", routes)
+                                        val destinations = JSONArray(routes.toString())
+                                        if (metadata.getJSONObject("splitPolicy").getString("mode") == "only-listed") {
+                                            for (key in listOf("dns1", "dns2")) {
+                                                updated.optString(key).takeIf { it.isNotBlank() }?.let { destinations.put(it) }
+                                            }
+                                        }
+                                        updated.put("splitTunnelSites", destinations)
+                                        protocol.replaceRoutes(updated, Builder(), ::protect)
+                                        source.routesApplied(routes)
+                                    } catch (error: kotlinx.coroutines.CancellationException) {
+                                        throw error
+                                    } catch (error: Exception) {
+                                        mainScope.launch {
+                                            if (pntSession === source) {
+                                                onError(error.message ?: "Не удалось обновить маршруты VPN.")
+                                                disconnect()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }) { message ->
                             mainScope.launch { onError(message); disconnect() }
                         }
                         pntSession = session
