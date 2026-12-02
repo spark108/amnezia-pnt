@@ -1,4 +1,6 @@
 import com.android.build.gradle.internal.api.BaseVariantOutputImpl
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 
 plugins {
     alias(libs.plugins.android.application)
@@ -15,6 +17,24 @@ kotlin {
 val qtTargetSdkVersion: String by gradleProperties
 val qtTargetAbiList: String by gradleProperties
 val outputBaseName: String by gradleProperties
+val pntClientOnly = providers.gradleProperty("pntClientOnly").orNull == "true"
+
+if (pntClientOnly) {
+    val androidNamespace = "http://schemas.android.com/apk/res/android"
+    val manifestFile = layout.projectDirectory.file("AndroidManifest.xml").asFile
+    val manifest = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        .newDocumentBuilder().parse(manifestFile)
+    val application = manifest.getElementsByTagName("application").item(0) as Element
+    val services = application.getElementsByTagName("service")
+    val hasVpnService = (0 until services.length).any { index ->
+        val service = services.item(index) as Element
+        service.getAttributeNS(androidNamespace, "name") == ".AwgService" &&
+            service.getAttributeNS(androidNamespace, "permission") == "android.permission.BIND_VPN_SERVICE"
+    }
+    check(application.getAttributeNS(androidNamespace, "icon").isNotEmpty() && hasVpnService) {
+        "PNT Android manifest is missing the app icon or VPN service. Build the APK with androiddeployqt in full build mode."
+    }
+}
 
 android {
     namespace = "org.amnezia.vpn"
@@ -37,8 +57,8 @@ android {
     val abiList = qtTargetAbiList.split(",")
 
     defaultConfig {
-        buildConfigField("boolean", "PNT_CLIENT_ONLY", (providers.gradleProperty("pntClientOnly").orNull == "true").toString())
-        applicationId = if (providers.gradleProperty("pntClientOnly").orNull == "true") "org.spark108.pntvpn" else "org.amnezia.vpn"
+        buildConfigField("boolean", "PNT_CLIENT_ONLY", pntClientOnly.toString())
+        applicationId = if (pntClientOnly) "org.spark108.pntvpn" else "org.amnezia.vpn"
         targetSdk = qtTargetSdkVersion.toInt()
 
         // keeps language resources for only the locales specified below
@@ -95,7 +115,7 @@ android {
         getByName("main") {
             manifest.srcFile("AndroidManifest.xml")
             java.setSrcDirs(listOf("src"))
-            if (providers.gradleProperty("pntClientOnly").orNull == "true") {
+            if (pntClientOnly) {
                 java.srcDir("pntsrc")
             } else {
                 java.srcDir("standardsrc")
@@ -193,7 +213,7 @@ dependencies {
     implementation(project(":protocolApi"))
     implementation(project(":wireguard"))
     implementation(project(":awg"))
-    if (providers.gradleProperty("pntClientOnly").orNull != "true") {
+    if (!pntClientOnly) {
         implementation(project(":openvpn"))
         implementation(project(":xray"))
     }
