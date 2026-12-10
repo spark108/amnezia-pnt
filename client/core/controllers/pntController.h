@@ -89,6 +89,7 @@ private:
     void clearSplitPolicy();
     void stopAgent();
     void fail(const QString &message);
+    QString auditUpdateMessage(const QString &message) const;
     void refreshStatistics();
     void refreshExternalAddress();
     void refreshPing();

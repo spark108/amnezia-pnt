@@ -91,7 +91,7 @@ bool AndroidController::initialize()
     const JNINativeMethod methods[] = {
         {"onStatus", "(I)V", reinterpret_cast<void *>(onStatus)},
         {"onServiceDisconnected", "()V", reinterpret_cast<void *>(onServiceDisconnected)},
-        {"onServiceError", "()V", reinterpret_cast<void *>(onServiceError)},
+        {"onServiceError", "(Ljava/lang/String;Ljava/lang/String;)V", reinterpret_cast<void *>(onServiceError)},
         {"onVpnPermissionRejected", "()V", reinterpret_cast<void *>(onVpnPermissionRejected)},
         {"onNotificationStateChanged", "()V", reinterpret_cast<void *>(onNotificationStateChanged)},
         {"onVpnStateChanged", "(I)V", reinterpret_cast<void *>(onVpnStateChanged)},
@@ -581,12 +581,14 @@ void AndroidController::onServiceDisconnected(JNIEnv *env, jobject thiz)
 }
 
 // static
-void AndroidController::onServiceError(JNIEnv *env, jobject thiz)
+void AndroidController::onServiceError(JNIEnv *env, jobject thiz, jstring name, jstring message)
 {
-    Q_UNUSED(env);
     Q_UNUSED(thiz);
 
-    emit AndroidController::instance()->serviceError();
+    auto controller = AndroidController::instance();
+    emit controller->serviceError();
+    if (AndroidUtils::convertJString(env, name) == "audit-update")
+        emit controller->pntAuditUpdate(AndroidUtils::convertJString(env, message));
 }
 
 // static

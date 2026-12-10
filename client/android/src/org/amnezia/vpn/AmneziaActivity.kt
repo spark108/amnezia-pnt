@@ -132,11 +132,9 @@ class AmneziaActivity : QtActivity() {
                     }
 
                     ServiceEvent.ERROR -> {
-                        msg.data?.getString(MSG_ERROR)?.let { error ->
-                            Log.e(TAG, "From VpnService: $error")
-                        }
-                        // todo: add error reporting to Qt
-                        QtAndroidController.onServiceError()
+                        val error = msg.data?.getString(MSG_ERROR).orEmpty()
+                        if (error.isNotEmpty()) Log.e(TAG, "From VpnService: $error")
+                        QtAndroidController.onServiceError(msg.data?.getString(MSG_ERROR_NAME).orEmpty(), error)
                     }
                 }
             }

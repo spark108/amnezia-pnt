@@ -14,7 +14,7 @@ object QtAndroidController {
 
     external fun onStatus(stateCode: Int)
     external fun onServiceDisconnected()
-    external fun onServiceError()
+    external fun onServiceError(name: String = "", message: String = "")
 
     external fun onVpnPermissionRejected()
     external fun onNotificationStateChanged()

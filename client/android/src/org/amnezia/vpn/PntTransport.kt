@@ -6,6 +6,7 @@ import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.net.DatagramPacket
@@ -38,8 +39,10 @@ import org.amnezia.vpn.util.net.InetNetwork
 private const val TCP_KEEPIDLE = 4
 private const val TCP_KEEPINTVL = 5
 private const val TCP_KEEPCNT = 6
+internal const val AUDIT_UPDATE = "audit-update"
 
 private class PntDeviceAuthorizationException(message: String) : SecurityException(message)
+internal class PntAuditUpdateException(message: String) : IOException(message)
 
 @androidx.annotation.Keep
 object PntTransport {
@@ -173,6 +176,16 @@ object PntTransport {
         require(hash(point).take(16).lowercase() == profile.getString("clientId")) { "PNT client identity mismatch" }
     }
 
+    internal fun validateReply(result: JSONObject, expectedType: String): JSONObject {
+        val type = result.optString("type")
+        when (result.optString("name")) {
+            "vpn-device-denied" -> throw PntDeviceAuthorizationException(result.optString("error", "Device authorization revoked"))
+            AUDIT_UPDATE -> if (type == "error") throw PntAuditUpdateException(result.optString("error"))
+        }
+        require(type == expectedType) { result.optString("error", "PNT request failed") }
+        return result
+    }
+
     class Channel(val socket: SSLSocket, override val nodeId: String = "") : PntRelayLink {
         val input = DataInputStream(socket.inputStream)
         val output = DataOutputStream(socket.outputStream)
@@ -189,10 +202,7 @@ object PntTransport {
             require(size in 1..1_048_576) { "Invalid PNT response length" }
             val data = ByteArray(size)
             input.readFully(data)
-            val result = JSONObject(String(data, Charsets.UTF_8))
-            if (result.optString("name") == "vpn-device-denied") throw PntDeviceAuthorizationException(result.optString("error", "Device authorization revoked"))
-            require(result.optString("type") == expectedType) { result.optString("error", "PNT request failed") }
-            return result
+            return validateReply(JSONObject(String(data, Charsets.UTF_8)), expectedType)
         }
         override fun sendPacket(data: ByteArray, size: Int) = frames.sendPacket(data, size)
         override fun receivePacket(): ByteArray = frames.receivePacket()
@@ -205,6 +215,7 @@ object PntTransport {
         val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, CharArray(0)) }
         val nodes = entrypoints(profile)
         var last: Exception? = null
+        var audit: PntAuditUpdateException? = null
         val offset = if (action == "udp") Math.floorMod(relayCursor.incrementAndGet(), nodes.length()) else 0
         for (position in 0 until nodes.length()) {
             val index = (position + offset) % nodes.length()
@@ -263,8 +274,10 @@ object PntTransport {
                 runCatching { secure?.close() }
                 runCatching { raw?.close() }
                 if (error is PntDeviceAuthorizationException) throw error
+                if (audit == null && error is PntAuditUpdateException) audit = error
             }
         }
+        audit?.let { throw it }
         throw IllegalStateException("PNT bootstrap nodes unavailable: ${last?.message}")
     }
 
@@ -301,8 +314,14 @@ object PntTransport {
             else -> error("Unsupported PNT action")
         }.toString()
     } catch (error: Exception) {
+        errorResult(error).toString()
+    }
+
+    internal fun errorResult(error: Exception): JSONObject {
         val message = if (error is org.json.JSONException) "Invalid PNT profile or response JSON" else error.message ?: "PNT request failed"
-        JSONObject().put("error", message).toString()
+        return JSONObject().put("error", message).apply {
+            if (error is PntAuditUpdateException) put("name", AUDIT_UPDATE)
+        }
     }
 }
 

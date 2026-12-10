@@ -69,6 +69,7 @@ const val ACTION_CONNECT = "org.amnezia.vpn.action.connect"
 
 const val MSG_VPN_CONFIG = "VPN_CONFIG"
 const val MSG_ERROR = "ERROR"
+const val MSG_ERROR_NAME = "ERROR_NAME"
 const val MSG_SAVE_LOGS = "SAVE_LOGS"
 const val MSG_CLIENT_NAME = "CLIENT_NAME"
 
@@ -126,6 +127,8 @@ open class AmneziaVpnService : VpnService() {
         disconnectionJob = null
         protocolState.value = DISCONNECTED
         when (e) {
+            is PntAuditUpdateException -> onError(e.message.orEmpty(), AUDIT_UPDATE)
+
             is IllegalArgumentException,
             is VpnStartException,
             is VpnException -> onError(e.message ?: e.toString())
@@ -574,6 +577,7 @@ open class AmneziaVpnService : VpnService() {
                 } catch (error: Exception) {
                     pntSession?.close()
                     pntSession = null
+                    if (error is PntAuditUpdateException) throw error
                     throw IllegalArgumentException(error.message ?: "PNT VPN connection failed", error)
                 }
             }
@@ -624,12 +628,15 @@ open class AmneziaVpnService : VpnService() {
     /**
      * Utils methods
      */
-    private fun onError(msg: String) {
+    private fun onError(msg: String) = onError(msg, null)
+
+    private fun onError(msg: String, name: String?) {
         Log.e(TAG, msg)
         mainScope.launch {
             clientMessengers.send {
                 ServiceEvent.ERROR.packToMessage {
                     putString(MSG_ERROR, msg)
+                    if (name != null) putString(MSG_ERROR_NAME, name)
                 }
             }
         }

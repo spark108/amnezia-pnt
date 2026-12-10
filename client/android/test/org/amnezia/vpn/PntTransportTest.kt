@@ -88,6 +88,21 @@ class PntTransportTest {
         assertFalse(response.optBoolean("ok"))
     }
 
+    @Test fun auditUpdateIsReportedAsRetryableDuringEitherHandshakeStage() {
+        val notice = "PNT-сеть в режиме обновления. Дождитесь завершения и повторите попытку позже."
+        val reply = JSONObject().put("type", "error").put("name", "audit-update").put("error", notice)
+        for (stage in listOf("vpn-device-challenge", "vpn-result")) {
+            val error = runCatching { PntTransport.validateReply(reply, stage) }.exceptionOrNull()
+            assertTrue(error is java.io.IOException)
+            val result = PntTransport.errorResult(error as Exception)
+            assertEquals("audit-update", result.getString("name"))
+            assertEquals(notice, result.getString("error"))
+        }
+        val success = JSONObject().put("type", "vpn-result").put("vpnPayload", "{}")
+        assertEquals(success, PntTransport.validateReply(success, "vpn-result"))
+        assertFalse(PntTransport.errorResult(java.io.IOException(notice)).has("name"))
+    }
+
     @Test fun oversizedInputIsRejected() {
         val response = JSONObject(PntTransport.request(" ".repeat(1100001)))
         assertTrue(response.has("error"))

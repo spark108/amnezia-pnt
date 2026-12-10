@@ -25,6 +25,7 @@
 #include <memory>
 #ifdef Q_OS_ANDROID
     #include <QJniObject>
+    #include "platforms/android/android_controller.h"
 #endif
 
 PntController::PntController(SecureQSettings *settings, SecureServersRepository *servers,
@@ -102,6 +103,14 @@ PntController::PntController(SecureQSettings *settings, SecureServersRepository 
         m_busy = false;
         emit changed();
     });
+#ifdef Q_OS_ANDROID
+    connect(AndroidController::instance(), &AndroidController::pntAuditUpdate, this, [this](const QString &message) {
+        if (hasProfile() && !m_connection->isConnected()) {
+            m_status = auditUpdateMessage(message);
+            emit changed();
+        }
+    }, Qt::QueuedConnection);
+#endif
     connect(m_connection, &ConnectionController::connectionStateChanged, this, [this](Vpn::ConnectionState state) {
         if (m_splitReconnect && (state == Vpn::Disconnected || state == Vpn::Error)) {
             m_splitReconnect = false;
@@ -735,7 +744,13 @@ void PntController::acceptResult(const QJsonObject &result)
         return;
     }
     if (result.contains("error")) {
-        fail(result.value("error").toString());
+        const auto message = result.value("error").toString();
+        if (result.value("name").toString() == "audit-update") {
+            if (m_action == "connect" && !m_sessionStarted)
+                fail(auditUpdateMessage(message));
+            return;
+        }
+        fail(message);
         return;
     }
     if (result.contains("status")) {
@@ -882,4 +897,9 @@ void PntController::fail(const QString &message)
     }
     m_process.kill();
     emit changed();
+}
+
+QString PntController::auditUpdateMessage(const QString &message) const
+{
+    return message.isEmpty() ? tr("PNT-сеть в режиме обновления. Дождитесь завершения и повторите попытку позже.") : message;
 }
