@@ -47,6 +47,8 @@ internal class PntAuditUpdateException(message: String) : IOException(message)
 @androidx.annotation.Keep
 object PntTransport {
     private val relayCursor = java.util.concurrent.atomic.AtomicInteger()
+    private val requiredNodeFields = listOf("id", "name", "ip", "cert", "version", "removed", "updating", "updatingSince", "behindNat", "platform")
+    private val optionalNodeFields = listOf("location", "relayEnabled", "softwareRevision", "appliedRollout", "softwareVersion", "supportsCoordinatedDeparture")
     @Volatile private var activeMode = ""
     fun setConnectionMode(mode: String) { activeMode = mode }
     @JvmStatic fun connectionMode(): String = activeMode
@@ -108,9 +110,7 @@ object PntTransport {
         is JSONObject -> {
             val order = fields ?: when {
                 value.has("format") -> listOf("format", "cluster", "clientId", "identity", "entrypoints", "servers", "issuer", "signature")
-                value.has("cert") && value.has("ip") -> listOf("id", "name", "ip", "cert", "version", "removed", "updating", "updatingSince", "behindNat", "platform") +
-                    (if (value.has("location")) listOf("location") else emptyList()) +
-                    (if (value.has("relayEnabled")) listOf("relayEnabled") else emptyList())
+                value.has("cert") && value.has("ip") -> requiredNodeFields + optionalNodeFields.filter(value::has)
                 value.has("latitude") -> listOf("latitude", "longitude", "manual", "city", "country", "ip", "updated")
                 else -> listOf("id", "name", "version", "removed")
             }

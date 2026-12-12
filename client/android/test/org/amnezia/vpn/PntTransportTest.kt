@@ -59,6 +59,17 @@ class PntTransportTest {
         }
     }
 
+    @Test fun currentDotnetNodeMetadataIsCoveredByTheProfileSignature() {
+        val profile = JSONObject(ProfileSignatureFixtures.upgraded)
+        PntTransport.verifyProfileSignature(JSONObject(profile.toString()))
+        for (key in listOf("softwareRevision", "appliedRollout", "softwareVersion", "supportsCoordinatedDeparture")) {
+            val modified = JSONObject(ProfileSignatureFixtures.upgraded)
+            modified.getJSONArray("entrypoints").getJSONObject(0).remove(key)
+            val failure = runCatching { PntTransport.verifyProfileSignature(modified) }.exceptionOrNull()
+            assertTrue("Removing $key retained a valid signature", failure is IllegalArgumentException)
+        }
+    }
+
     @Test fun deviceProofCoversNonceClientTaskAndSession() {
         val payload = PntTransport.devicePayload("nonce", "client", "stats", "exit", "epoch")
         assertEquals("PNT device binding v1\nnonce\nclient\nstats\nexit\nepoch", String(payload, Charsets.UTF_8))
