@@ -475,6 +475,7 @@ if (WIN32)
     install(DIRECTORY "${WIN_SPLIT_TUNNEL_BIN}/"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         COMPONENT AmneziaVPN
+        PATTERN "*.pdb" EXCLUDE
     )
 endif()
 
@@ -509,10 +510,16 @@ install(RUNTIME_DEPENDENCY_SET service_deps
     DESTINATION "${RUNTIME_DEPS_DIR}"
 )
 
+set(service_deploy_options)
+if(PNT_CLIENT_ONLY AND WIN32)
+    list(APPEND service_deploy_options NO_COMPILER_RUNTIME)
+endif()
+
 qt_generate_deploy_app_script(
     TARGET ${PROJECT}
     OUTPUT_SCRIPT QT_DEPLOY_SCRIPT
     NO_UNSUPPORTED_PLATFORM_ERROR
+    ${service_deploy_options}
 )
 install(SCRIPT ${QT_DEPLOY_SCRIPT}
     COMPONENT AmneziaVPN

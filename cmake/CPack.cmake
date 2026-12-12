@@ -76,12 +76,23 @@ if(WIN32)
     endif()
 
     set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
-    include(InstallRequiredSystemLibraries)
+    if(PNT_CLIENT_ONLY AND MSVC AND DEFINED ENV{VCToolsRedistDir})
+        file(TO_CMAKE_PATH "$ENV{VCToolsRedistDir}" pnt_msvc_redist_dir)
+        string(TOLOWER "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}" pnt_msvc_architecture)
+        file(GLOB CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS
+            "${pnt_msvc_redist_dir}/${pnt_msvc_architecture}/Microsoft.VC*.CRT/*.dll"
+        )
+    endif()
+    if(NOT CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+        include(InstallRequiredSystemLibraries)
+    endif()
     if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
         install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
             DESTINATION "."
             COMPONENT AmneziaVPN
         )
+    elseif(PNT_CLIENT_ONLY AND MSVC)
+        message(FATAL_ERROR "PNT VPN requires redistributable MSVC runtime DLLs. Configure from a Visual Studio developer terminal.")
     else()
         message(WARNING "MSVC runtime libraries were not found, packages will not ship them")
     endif()

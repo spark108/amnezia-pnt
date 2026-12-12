@@ -264,23 +264,55 @@ target_compile_definitions(${PROJECT} PRIVATE "MZ_$<UPPER_CASE:${MZ_PLATFORM_NAM
 target_sources(${PROJECT} PRIVATE ${SOURCES} ${HEADERS} ${RESOURCES} ${QRC} ${I18NQRC})
 if(PNT_CLIENT_ONLY AND WIN32)
     set(PNT_SOURCE_DIR "${CMAKE_SOURCE_DIR}/../../pnt" CACHE PATH "PNT source directory")
+    set(PNT_SOURCE_REVISION "" CACHE STRING "Git revision of the PNT transport sources")
     if(NOT EXISTS "${PNT_SOURCE_DIR}/pnt.csproj")
         message(FATAL_ERROR "Set PNT_SOURCE_DIR to the PNT repository containing pnt.csproj")
     endif()
     find_program(PNT_DOTNET dotnet REQUIRED)
     file(GLOB PNT_TRANSPORT_SOURCES CONFIGURE_DEPENDS "${PNT_SOURCE_DIR}/*.cs")
     set(PNT_TRANSPORT_DIR "${CMAKE_CURRENT_BINARY_DIR}/pnt-transport")
+    set(PNT_TRANSPORT_PUBLISH_PROPERTIES)
+    if(PNT_SOURCE_REVISION)
+        string(LENGTH "${PNT_SOURCE_REVISION}" PNT_SOURCE_REVISION_LENGTH)
+        if(NOT PNT_SOURCE_REVISION_LENGTH EQUAL 40 OR NOT PNT_SOURCE_REVISION MATCHES "^[0-9a-fA-F]+$")
+            message(FATAL_ERROR "PNT_SOURCE_REVISION must be the full Git SHA-1")
+        endif()
+        string(TOLOWER "${PNT_SOURCE_REVISION}" PNT_SOURCE_REVISION)
+        if(EXISTS "${PNT_SOURCE_DIR}/.git")
+            find_package(Git REQUIRED)
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" -C "${PNT_SOURCE_DIR}" rev-parse HEAD
+                OUTPUT_VARIABLE PNT_CHECKOUT_REVISION
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                COMMAND_ERROR_IS_FATAL ANY
+            )
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" -C "${PNT_SOURCE_DIR}" status --porcelain
+                OUTPUT_VARIABLE PNT_CHECKOUT_CHANGES
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                COMMAND_ERROR_IS_FATAL ANY
+            )
+            if(NOT PNT_CHECKOUT_REVISION STREQUAL PNT_SOURCE_REVISION OR PNT_CHECKOUT_CHANGES)
+                message(FATAL_ERROR "PNT_SOURCE_DIR must be a clean checkout of ${PNT_SOURCE_REVISION}")
+            endif()
+        endif()
+        string(APPEND PNT_TRANSPORT_DIR "/${PNT_SOURCE_REVISION}")
+        list(APPEND PNT_TRANSPORT_PUBLISH_PROPERTIES "-p:SourceRevisionId=${PNT_SOURCE_REVISION}")
+    endif()
     add_custom_command(OUTPUT "${PNT_TRANSPORT_DIR}/pnt.exe"
         COMMAND "${PNT_DOTNET}" publish "${PNT_SOURCE_DIR}/pnt.csproj" -c Release -r win-x64
-            --self-contained true -p:PublishSingleFile=true -o "${PNT_TRANSPORT_DIR}"
+            --self-contained true -p:PublishSingleFile=true ${PNT_TRANSPORT_PUBLISH_PROPERTIES} -o "${PNT_TRANSPORT_DIR}"
         DEPENDS ${PNT_TRANSPORT_SOURCES} "${PNT_SOURCE_DIR}/pnt.csproj" "${PNT_SOURCE_DIR}/deploy/vpn_adapter.py"
         VERBATIM)
-    add_custom_target(pnt_transport ALL DEPENDS "${PNT_TRANSPORT_DIR}/pnt.exe")
+    add_custom_target(pnt_transport ALL
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${PROJECT}>"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PNT_TRANSPORT_DIR}/pnt.exe" "$<TARGET_FILE_DIR:${PROJECT}>/pnt-transport.exe"
+        DEPENDS "${PNT_TRANSPORT_DIR}/pnt.exe"
+        VERBATIM)
     add_dependencies(${PROJECT} pnt_transport)
-    add_custom_command(TARGET ${PROJECT} POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PNT_TRANSPORT_DIR}/pnt.exe" "$<TARGET_FILE_DIR:${PROJECT}>/pnt-transport.exe")
     install(PROGRAMS "${PNT_TRANSPORT_DIR}/pnt.exe" DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME pnt-transport.exe COMPONENT AmneziaVPN)
     install(FILES "${CMAKE_SOURCE_DIR}/deploy/pnt-install.ps1" DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME install.ps1 COMPONENT AmneziaVPN)
+    set_property(TARGET ${PROJECT} PROPERTY QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
 endif()
 
 # Finalize the executable so Qt can gather/deploy QML modules and plugins correctly (Android needs this).
@@ -328,12 +360,21 @@ if(WIN32)
     set(deploy_tool_options "--force-openssl --force")
 endif()
 
-qt_generate_deploy_qml_app_script(
-    TARGET ${PROJECT}
-    OUTPUT_SCRIPT QT_DEPLOY_SCRIPT
-    NO_UNSUPPORTED_PLATFORM_ERROR
-    DEPLOY_TOOL_OPTIONS ${deploy_tool_options}
-)
+if(PNT_CLIENT_ONLY AND WIN32)
+    qt_generate_deploy_app_script(
+        TARGET ${PROJECT}
+        OUTPUT_SCRIPT QT_DEPLOY_SCRIPT
+        NO_COMPILER_RUNTIME
+        DEPLOY_TOOL_OPTIONS --force-openssl --qmldir "${CMAKE_CURRENT_SOURCE_DIR}/ui/qml"
+    )
+else()
+    qt_generate_deploy_qml_app_script(
+        TARGET ${PROJECT}
+        OUTPUT_SCRIPT QT_DEPLOY_SCRIPT
+        NO_UNSUPPORTED_PLATFORM_ERROR
+        DEPLOY_TOOL_OPTIONS ${deploy_tool_options}
+    )
+endif()
 install(SCRIPT ${QT_DEPLOY_SCRIPT}
     COMPONENT AmneziaVPN
 )
