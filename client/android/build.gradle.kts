@@ -21,19 +21,26 @@ val pntClientOnly = providers.gradleProperty("pntClientOnly").orNull == "true"
 
 if (pntClientOnly) {
     val androidNamespace = "http://schemas.android.com/apk/res/android"
+    val manifestError = "PNT Android manifest is incomplete. Build the APK with androiddeployqt and apply the PNT manifest overlay."
     val manifestFile = layout.projectDirectory.file("AndroidManifest.xml").asFile
+    check(manifestFile.isFile && layout.projectDirectory.file("pntsrc/AndroidManifest.xml").asFile.isFile) { manifestError }
     val manifest = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
         .newDocumentBuilder().parse(manifestFile)
-    val application = manifest.getElementsByTagName("application").item(0) as Element
+    val application = manifest.getElementsByTagName("application").item(0) as? Element
+        ?: error(manifestError)
     val services = application.getElementsByTagName("service")
     val hasVpnService = (0 until services.length).any { index ->
         val service = services.item(index) as Element
         service.getAttributeNS(androidNamespace, "name") == ".AwgService" &&
             service.getAttributeNS(androidNamespace, "permission") == "android.permission.BIND_VPN_SERVICE"
     }
-    check(application.getAttributeNS(androidNamespace, "icon").isNotEmpty() && hasVpnService) {
-        "PNT Android manifest is missing the app icon or VPN service. Build the APK with androiddeployqt in full build mode."
+    val activities = application.getElementsByTagName("activity")
+    val hasLauncher = (0 until activities.length).any { index ->
+        val activity = activities.item(index) as Element
+        activity.getAttributeNS(androidNamespace, "name") == ".AmneziaActivity" &&
+            activity.getAttributeNS(androidNamespace, "exported") == "true"
     }
+    check(application.getAttributeNS(androidNamespace, "icon").isNotEmpty() && hasVpnService && hasLauncher) { manifestError }
 }
 
 android {
@@ -84,6 +91,9 @@ android {
             // exclude coroutine debug resource from release build
             packaging {
                 resources.excludes += "DebugProbesKt.bin"
+                if (pntClientOnly) {
+                    jniLibs.excludes += "**/libplugins_qmltooling_*"
+                }
             }
             signingConfig = signingConfigs["release"].takeIf { it.storeFile != null }
         }
@@ -128,10 +138,16 @@ android {
 
         getByName("oss") {
             java.setSrcDirs(listOf("oss"))
+            if (pntClientOnly) {
+                manifest.srcFile("pntsrc/AndroidManifest.xml")
+            }
         }
 
         getByName("play") {
             java.setSrcDirs(listOf("play"))
+            if (pntClientOnly) {
+                manifest.srcFile("pntsrc/AndroidManifest.xml")
+            }
         }
     }
 
