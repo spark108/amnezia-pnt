@@ -263,6 +263,9 @@ target_compile_definitions(${PROJECT} PRIVATE "MZ_$<UPPER_CASE:${MZ_PLATFORM_NAM
 
 target_sources(${PROJECT} PRIVATE ${SOURCES} ${HEADERS} ${RESOURCES} ${QRC} ${I18NQRC})
 if(PNT_CLIENT_ONLY AND WIN32)
+    set(PNT_WINDOWS_ASSEMBLY_NAME "org.spark108.${CLIENT_APPLICATION_NAME}")
+    configure_file("${CMAKE_SOURCE_DIR}/deploy/data/windows/pnt.manifest.in" pnt.manifest @ONLY)
+    target_sources(${PROJECT} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/pnt.manifest")
     set(PNT_SOURCE_DIR "${CMAKE_SOURCE_DIR}/../../pnt" CACHE PATH "PNT source directory")
     set(PNT_SOURCE_REVISION "" CACHE STRING "Git revision of the PNT transport sources")
     if(NOT EXISTS "${PNT_SOURCE_DIR}/pnt.csproj")
