@@ -181,8 +181,10 @@ android {
                     val srcDir = layout.buildDirectory.dir("outputs/apk/oss/$buildTypeName").get().asFile
                     val dstDir = layout.buildDirectory.dir("outputs/apk").get().asFile
                     dstDir.mkdirs()
-                    File(srcDir, universalOutput.outputFileName)
-                        .copyTo(File(dstDir, "$base-$buildTypeName$unsignedSuffix.apk"), overwrite = true)
+                    val apk = File(srcDir, universalOutput.outputFileName)
+                    val apkName = "$base-$buildTypeName$unsignedSuffix.apk"
+                    apk.copyTo(File(dstDir, apkName), overwrite = true)
+                    apk.copyTo(File(dstDir, "$buildTypeName/$apkName"), overwrite = true)
                 }
             }
 
