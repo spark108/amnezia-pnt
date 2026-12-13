@@ -266,13 +266,28 @@ if(PNT_CLIENT_ONLY AND WIN32)
     set(PNT_WINDOWS_ASSEMBLY_NAME "org.spark108.${CLIENT_APPLICATION_NAME}")
     configure_file("${CMAKE_SOURCE_DIR}/deploy/data/windows/pnt.manifest.in" pnt.manifest @ONLY)
     target_sources(${PROJECT} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/pnt.manifest")
-    set(PNT_SOURCE_DIR "${CMAKE_SOURCE_DIR}/../../pnt" CACHE PATH "PNT source directory")
+    set(PNT_SOURCE_DIR "${CMAKE_SOURCE_DIR}/../pnt" CACHE PATH "PNT source directory")
     set(PNT_SOURCE_REVISION "" CACHE STRING "Git revision of the PNT transport sources")
-    if(NOT EXISTS "${PNT_SOURCE_DIR}/pnt.csproj")
-        message(FATAL_ERROR "Set PNT_SOURCE_DIR to the PNT repository containing pnt.csproj")
+    set(PNT_TRANSPORT_PROJECT "${PNT_SOURCE_DIR}/src/pnt.csproj")
+    if(NOT EXISTS "${PNT_TRANSPORT_PROJECT}")
+        set(PNT_TRANSPORT_PROJECT "${PNT_SOURCE_DIR}/pnt.csproj")
+    endif()
+    if(NOT EXISTS "${PNT_TRANSPORT_PROJECT}")
+        message(FATAL_ERROR "Set PNT_SOURCE_DIR to the PNT repository containing src/pnt.csproj or pnt.csproj")
     endif()
     find_program(PNT_DOTNET dotnet REQUIRED)
     file(GLOB PNT_TRANSPORT_SOURCES CONFIGURE_DEPENDS "${PNT_SOURCE_DIR}/*.cs")
+    if(IS_DIRECTORY "${PNT_SOURCE_DIR}/src")
+        file(GLOB_RECURSE PNT_TRANSPORT_MODULES RELATIVE "${PNT_SOURCE_DIR}/src"
+            CONFIGURE_DEPENDS "${PNT_SOURCE_DIR}/src/*.cs")
+        list(FILTER PNT_TRANSPORT_MODULES EXCLUDE REGEX "^(bin|obj)/")
+        list(TRANSFORM PNT_TRANSPORT_MODULES PREPEND "${PNT_SOURCE_DIR}/src/")
+        list(APPEND PNT_TRANSPORT_SOURCES ${PNT_TRANSPORT_MODULES})
+    endif()
+    set(PNT_VPN_ADAPTER "${PNT_SOURCE_DIR}/scripts/deploy/vpn_adapter.py")
+    if(NOT EXISTS "${PNT_VPN_ADAPTER}")
+        set(PNT_VPN_ADAPTER "${PNT_SOURCE_DIR}/deploy/vpn_adapter.py")
+    endif()
     set(PNT_TRANSPORT_DIR "${CMAKE_CURRENT_BINARY_DIR}/pnt-transport")
     set(PNT_TRANSPORT_PUBLISH_PROPERTIES)
     if(PNT_SOURCE_REVISION)
@@ -303,9 +318,9 @@ if(PNT_CLIENT_ONLY AND WIN32)
         list(APPEND PNT_TRANSPORT_PUBLISH_PROPERTIES "-p:SourceRevisionId=${PNT_SOURCE_REVISION}")
     endif()
     add_custom_command(OUTPUT "${PNT_TRANSPORT_DIR}/pnt.exe"
-        COMMAND "${PNT_DOTNET}" publish "${PNT_SOURCE_DIR}/pnt.csproj" -c Release -r win-x64
+        COMMAND "${PNT_DOTNET}" publish "${PNT_TRANSPORT_PROJECT}" -c Release -r win-x64
             --self-contained true -p:PublishSingleFile=true ${PNT_TRANSPORT_PUBLISH_PROPERTIES} -o "${PNT_TRANSPORT_DIR}"
-        DEPENDS ${PNT_TRANSPORT_SOURCES} "${PNT_SOURCE_DIR}/pnt.csproj" "${PNT_SOURCE_DIR}/deploy/vpn_adapter.py"
+        DEPENDS ${PNT_TRANSPORT_SOURCES} "${PNT_TRANSPORT_PROJECT}" "${PNT_VPN_ADAPTER}"
         VERBATIM)
     add_custom_target(pnt_transport ALL
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${PROJECT}>"
