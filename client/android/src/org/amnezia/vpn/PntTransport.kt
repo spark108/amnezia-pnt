@@ -257,6 +257,7 @@ object PntTransport {
                     if (server != null) put("target", server)
                     if (epoch != null) put("deviceEpoch", epoch)
                     if (action == "udp") put("command", "vpn-keepalive-v1")
+                    if (action == "catalog") put("command", "vpn-load-v1")
                     if (supportsSplit) put("splitPolicyVersion", 1)
                 })
                 val challenge = channel.reply("vpn-device-challenge")
@@ -298,6 +299,7 @@ object PntTransport {
                 JSONObject().put("ok", true).put("servers", reply.optJSONArray("vpnServers") ?: JSONArray())
                     .put("nodes", reply.optJSONArray("nodes") ?: JSONArray()).put("clientId", profile.getString("clientId")).apply {
                         reply.optJSONArray("entrypoints")?.let { put("entrypoints", validateEntrypoints(it)) }
+                        reply.optJSONArray("vpnLoads")?.let { put("loads", it) }
                     }
             }
             "stats" -> JSONObject(request(profile, "stats", input.getString("server"), epoch = input.optString("deviceEpoch").ifEmpty { null }).getString("vpnPayload"))

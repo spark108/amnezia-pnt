@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFutureWatcher>
+#include <QHash>
 #include <QHostAddress>
 #include <QHostInfo>
 #include <QJsonArray>
@@ -219,10 +220,15 @@ void PntController::refreshNotifications()
     emit notificationsChanged();
     const auto payload = QJsonDocument(QJsonObject { { "action", "notifications" }, { "profile", m_profile },
                                                      { "cursor", m_notificationsCursor } }).toJson(QJsonDocument::Compact);
+    requestBackground(payload, [this, key](const QByteArray &response) { acceptNotifications(key, response); });
+}
+
+void PntController::requestBackground(const QByteArray &payload, std::function<void(QByteArray)> complete)
+{
 #ifdef Q_OS_ANDROID
     auto watcher = new QFutureWatcher<QString>(this);
-    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, key]() {
-        acceptNotifications(key, watcher->result().toUtf8());
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [watcher, complete]() {
+        complete(watcher->result().toUtf8());
         watcher->deleteLater();
     });
     watcher->setFuture(QtConcurrent::run([payload]() {
@@ -239,14 +245,14 @@ void PntController::refreshNotifications()
         process->write(payload + '\n');
         process->closeWriteChannel();
     });
-    connect(process, &QProcess::errorOccurred, this, [this, process, key](QProcess::ProcessError error) {
+    connect(process, &QProcess::errorOccurred, this, [process, complete](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
-            acceptNotifications(key, {});
+            complete({ });
             process->deleteLater();
         }
     });
-    connect(process, &QProcess::finished, this, [this, process, key]() {
-        acceptNotifications(key, process->readAllStandardOutput());
+    connect(process, &QProcess::finished, this, [process, complete]() {
+        complete(process->readAllStandardOutput());
         process->deleteLater();
     });
     QTimer::singleShot(35000, process, &QProcess::kill);
@@ -611,6 +617,60 @@ void PntController::loadServers()
     start("catalog");
 }
 
+bool PntController::updateCatalogLoads(const QJsonObject &result)
+{
+    QHash<QString, int> percentages;
+    for (const auto &entry : result.value("loads").toArray()) {
+        const auto sample = entry.toObject();
+        const auto node = sample.value("node").toString();
+        const auto percent = sample.value("percent").toInt(-1);
+        if (!node.isEmpty() && percent >= 0 && percent <= 100 && sample.value("sampledAt").toInteger() > 0)
+            percentages.insert(node, percent);
+    }
+
+    bool updated = false;
+    for (auto &entry : m_catalog) {
+        auto server = entry.toMap();
+        const auto percent = percentages.value(server.value("id").toString(), -1);
+        if (server.value("loadPercent", -1).toInt() != percent) {
+            server["loadPercent"] = percent;
+            entry = server;
+            updated = true;
+        }
+    }
+    return updated;
+}
+
+void PntController::refreshServerLoads()
+{
+    if (!m_catalogLoadRequest.isValid() || m_catalog.isEmpty() || m_busy || m_sessionStarted)
+        return;
+
+    if (m_catalogLoadSample.isValid() && m_catalogLoadSample.hasExpired(20000)) {
+        m_catalogLoadSample.invalidate();
+        if (updateCatalogLoads({ }))
+            emit changed();
+    }
+    if (m_catalogLoadsPending || !m_catalogLoadRequest.hasExpired(10000))
+        return;
+
+    m_catalogLoadsPending = true;
+    m_catalogLoadRequest.restart();
+    const auto generation = m_catalogGeneration;
+    const auto payload = QJsonDocument(QJsonObject { { "action", "catalog" }, { "profile", m_profile } }).toJson(QJsonDocument::Compact);
+    requestBackground(payload, [this, generation](const QByteArray &response) {
+        m_catalogLoadsPending = false;
+        if (generation != m_catalogGeneration)
+            return;
+        const auto result = QJsonDocument::fromJson(response).object();
+        if (!result.value("loads").isArray())
+            return;
+        m_catalogLoadSample.start();
+        if (updateCatalogLoads(result))
+            emit changed();
+    });
+}
+
 void PntController::connectServer(const QString &id)
 {
     if (m_busy || m_sessionStarted)
@@ -800,7 +860,15 @@ void PntController::acceptResult(const QJsonObject &result)
                 }
             }
             server["pingMs"] = -1;
+            server["loadPercent"] = -1;
             m_catalog.append(server.toVariantMap());
+        }
+        m_catalogLoadRequest.invalidate();
+        m_catalogLoadSample.invalidate();
+        if (result.value("loads").isArray()) {
+            m_catalogLoadRequest.start();
+            m_catalogLoadSample.start();
+            updateCatalogLoads(result);
         }
         m_status = m_catalog.isEmpty() ? tr("Для этого профиля нет доступных VPN-серверов.") : tr("Выберите VPN-сервер");
         emit serversReady();

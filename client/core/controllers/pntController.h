@@ -70,6 +70,7 @@ public:
     Q_INVOKABLE void setNotificationsOpen(bool open);
     Q_INVOKABLE void importProfile(const QUrl &file);
     Q_INVOKABLE void loadServers();
+    Q_INVOKABLE void refreshServerLoads();
     Q_INVOKABLE void connectServer(const QString &id);
     Q_INVOKABLE void disconnectVpn();
     Q_INVOKABLE void resetProfile();
@@ -94,6 +95,8 @@ private:
     void refreshExternalAddress();
     void refreshPing();
     void refreshCatalogPings();
+    bool updateCatalogLoads(const QJsonObject &result);
+    void requestBackground(const QByteArray &payload, std::function<void(QByteArray)> complete);
     QString notificationsKey() const;
     void loadNotifications();
     void refreshNotifications();
@@ -111,6 +114,9 @@ private:
     QJsonObject m_pendingProfile;
     QVariantList m_catalog;
     quint64 m_catalogGeneration = 0;
+    QElapsedTimer m_catalogLoadRequest;
+    QElapsedTimer m_catalogLoadSample;
+    bool m_catalogLoadsPending = false;
     QString m_action;
     QString m_status;
     QString m_selectedServer;
